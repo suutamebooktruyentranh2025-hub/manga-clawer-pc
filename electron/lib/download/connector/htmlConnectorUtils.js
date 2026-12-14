@@ -101,7 +101,122 @@ function getChromiumFetch() {
   return typeof globalThis.fetch === 'function' ? globalThis.fetch : null;
 }
 
+/**
+ * Cloudflare "Just a moment…" (managed/JS challenge) trả header `cf-mitigated: challenge`.
+ * Trang chặn cứng ("Sorry, you have been blocked") không có header này → không thể vượt.
+ */
+function isCloudflareChallengeResponse(res) {
+  if (!res || (res.status !== 403 && res.status !== 503)) return false;
+  try {
+    return String(res.headers?.get?.('cf-mitigated') || '').toLowerCase() === 'challenge';
+  } catch {
+    return false;
+  }
+}
+
+/** Host đã vượt challenge bằng BrowserWindow → có cf_clearance trong defaultSession. */
+const cfClearedHosts = new Set();
+/** Host đang được giải challenge (tránh mở nhiều cửa sổ cùng lúc cho một site). */
+const cfSolvingHosts = new Map();
+
+function hostOf(url) {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function canUseBrowserChallengeFallback(url, opts) {
+  if (opts.noBrowserChallengeFallback || typeof opts.fetchImpl === 'function') return false;
+  if (String(opts.method || 'GET').toUpperCase() !== 'GET') return false;
+  if (!process.versions?.electron || process.type !== 'browser') return false;
+  return Boolean(hostOf(url));
+}
+
+/** Gọi lại qua Chromium session (mang theo cf_clearance) với đúng UA của BrowserWindow. */
+function fetchHtmlViaClearedSession(url, opts) {
+  const chromiumFetch = getChromiumFetch();
+  if (!chromiumFetch) return Promise.resolve({ ok: false, error: 'No Chromium fetch' });
+  return fetchHtmlDirect(url, {
+    ...opts,
+    userAgent: getDefaultUserAgent(),
+    fetchImpl: chromiumFetch,
+  });
+}
+
+async function solveCloudflareChallenge(url, opts) {
+  const host = hostOf(url);
+  const pending = cfSolvingHosts.get(host);
+  if (pending) {
+    try {
+      await pending;
+    } catch {
+      /* window failed — fall through and try ourselves */
+    }
+    if (cfClearedHosts.has(host)) {
+      const again = await fetchHtmlViaClearedSession(url, opts);
+      if (again.ok) return again;
+    }
+  }
+
+  const { fetchRenderedHtml } = require('../../platform/renderedFetch');
+  const solving = fetchRenderedHtml(url, {
+    timeout: Number(opts.challengeTimeoutMs) || 25_000,
+    waitAfterLoad: 300,
+    ...(opts.cookie ? { cookie: String(opts.cookie) } : {}),
+  });
+  cfSolvingHosts.set(host, solving);
+  try {
+    const html = await solving;
+    if (typeof html === 'string' && html.length > 0) {
+      cfClearedHosts.add(host);
+      return { ok: true, html, finalUrl: url, viaBrowser: true };
+    }
+  } catch {
+    /* interactive Turnstile / timeout — caller keeps the original 403 */
+  } finally {
+    if (cfSolvingHosts.get(host) === solving) cfSolvingHosts.delete(host);
+  }
+  return null;
+}
+
+/**
+ * Tải HTML. Nếu gặp Cloudflare JS challenge ("Just a moment…") khi chạy trong Electron,
+ * tự mở BrowserWindow ẩn để vượt challenge rồi tái sử dụng cookie cf_clearance cho các
+ * request sau (qua session.defaultSession.fetch).
+ */
 async function fetchHtml(url, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const browserFallback = canUseBrowserChallengeFallback(url, opts);
+
+  if (browserFallback && cfClearedHosts.has(hostOf(url))) {
+    const viaSession = await fetchHtmlViaClearedSession(url, opts);
+    if (viaSession.ok || !viaSession.cfChallenge) return stripInternalFlags(viaSession);
+    cfClearedHosts.delete(hostOf(url));
+  }
+
+  const first = await fetchHtmlDirect(url, opts);
+  if (!first.cfChallenge || !browserFallback || opts.signal?.aborted) {
+    return stripInternalFlags(first);
+  }
+  const solved = await solveCloudflareChallenge(url, opts);
+  if (solved) return stripInternalFlags(solved);
+  return {
+    ok: false,
+    error: `${first.error} (Cloudflare challenge — hãy lấy cookie cho trang này)`,
+  };
+}
+
+function stripInternalFlags(result) {
+  if (result && typeof result === 'object' && 'cfChallenge' in result) {
+    const { cfChallenge: _ignored, ...rest } = result;
+    return rest;
+  }
+  return result;
+}
+
+async function fetchHtmlDirect(url, options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
   if (opts.signal?.aborted) {
     return { ok: false, aborted: true, error: 'Aborted' };
@@ -250,7 +365,9 @@ async function fetchHtml(url, options = {}) {
     }
 
     if (!res.ok) {
-      return { ok: false, error: `HTTP ${res.status}` };
+      const failed = { ok: false, error: `HTTP ${res.status}` };
+      if (isCloudflareChallengeResponse(res)) failed.cfChallenge = true;
+      return failed;
     }
 
     const declaredLength = Number(res.headers?.get?.('content-length') || 0);
