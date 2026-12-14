@@ -13,6 +13,18 @@ const { app } = require('electron');
 
 const IMAGE_EXT_ALLOW = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif']);
 
+const MAX_HTML_BYTES = 15 * 1024 * 1024;
+const DEFAULT_HTML_TIMEOUT_MS = 30_000;
+
+function isValidHttpUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 const VPN_REQUIRED_HINT = ' — Trang web này có thể bị nhà mạng chặn. Vui lòng bật VPN (như 1.1.1.1) trước khi tải.';
 
 function resolveUrl(base, href) {
@@ -90,19 +102,23 @@ function getChromiumFetch() {
 }
 
 async function fetchHtml(url, options = {}) {
-  if (options.signal?.aborted) {
+  const opts = options && typeof options === 'object' ? options : {};
+  if (opts.signal?.aborted) {
     return { ok: false, aborted: true, error: 'Aborted' };
   }
-  const ua = options.userAgent || getDefaultUserAgent();
-  const method = String(options.method || 'GET').toUpperCase();
+  if (!isValidHttpUrl(url)) {
+    return { ok: false, error: 'URL không hợp lệ.' };
+  }
+  const ua = opts.userAgent || getDefaultUserAgent();
+  const method = String(opts.method || 'GET').toUpperCase();
   const headers = {
     'User-Agent': ua,
     Accept:
-      options.accept ||
+      opts.accept ||
       'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     'Accept-Language': 'vi,en-US;q=0.9,en;q=0.8',
   };
-  if (options.preferChromiumNet) {
+  if (opts.preferChromiumNet) {
     const platformStr = process.platform === 'win32' ? '"Windows"' : '"macOS"';
     headers['upgrade-insecure-requests'] = '1';
     headers['sec-ch-ua'] = '"Chromium";v="133", "Not?A_Brand";v="24", "Google Chrome";v="133"';
@@ -113,14 +129,14 @@ async function fetchHtml(url, options = {}) {
     headers['sec-fetch-site'] = 'none';
     headers['sec-fetch-user'] = '?1';
   }
-  const ref = options.referer && String(options.referer).trim();
+  const ref = opts.referer && String(opts.referer).trim();
   if (ref) {
     headers.Referer = ref;
   }
-  const cookie = options.cookie && String(options.cookie).trim();
+  const cookie = opts.cookie && String(opts.cookie).trim();
   if (cookie) {
     headers.Cookie = cookie;
-    if (options.preferChromiumNet) {
+    if (opts.preferChromiumNet) {
       try {
         const electron = require('electron');
         const cookieStore = electron?.session?.defaultSession?.cookies;
@@ -161,15 +177,15 @@ async function fetchHtml(url, options = {}) {
   }
 
   const has_body =
-    options.body != null &&
-    String(options.body) !== '' &&
+    opts.body != null &&
+    String(opts.body) !== '' &&
     !['GET', 'HEAD'].includes(method);
   if (has_body) {
     headers['Content-Type'] =
-      String(options.contentType || '').trim() || 'application/x-www-form-urlencoded';
+      String(opts.contentType || '').trim() || 'application/x-www-form-urlencoded';
   }
-  if (options.headers && typeof options.headers === 'object') {
-    for (const [header_key, header_val] of Object.entries(options.headers)) {
+  if (opts.headers && typeof opts.headers === 'object') {
+    for (const [header_key, header_val] of Object.entries(opts.headers)) {
       if (header_val == null || header_val === '') continue;
       headers[header_key] = String(header_val);
     }
@@ -180,42 +196,84 @@ async function fetchHtml(url, options = {}) {
     redirect: 'follow',
   };
   if (has_body) {
-    fetch_opts.body = String(options.body);
+    fetch_opts.body = String(opts.body);
   }
-  if (options.signal) {
-    fetch_opts.signal = options.signal;
+  let timeoutController = null;
+  let timeoutTimer = null;
+  let onExternalAbort = null;
+  if (opts.signal && opts.timeoutMs === undefined) {
+    fetch_opts.signal = opts.signal;
+  } else {
+    const rawTimeout = Number(opts.timeoutMs);
+    const timeoutMs = Number.isFinite(rawTimeout) ? Math.min(120_000, Math.max(1000, rawTimeout)) : DEFAULT_HTML_TIMEOUT_MS;
+    timeoutController = new AbortController();
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        timeoutController.abort();
+      } else if (typeof opts.signal.addEventListener === 'function') {
+        onExternalAbort = () => timeoutController.abort();
+        opts.signal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+    timeoutTimer = setTimeout(() => timeoutController.abort(), timeoutMs);
+    timeoutTimer.unref?.();
+    fetch_opts.signal = timeoutController.signal;
   }
-  if (options.signal?.aborted) {
+  const cleanupTimer = () => {
+    if (timeoutTimer) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = null;
+    }
+    if (opts.signal && onExternalAbort && typeof opts.signal.removeEventListener === 'function') {
+      opts.signal.removeEventListener('abort', onExternalAbort);
+      onExternalAbort = null;
+    }
+  };
+  if (opts.signal?.aborted) {
+    cleanupTimer();
     return { ok: false, aborted: true, error: 'Aborted' };
   }
   const fetchFn =
-    typeof options.fetchImpl === 'function'
-      ? options.fetchImpl
-      : (options.preferChromiumNet ? getChromiumFetch() : null) || globalThis.fetch || fetch;
+    typeof opts.fetchImpl === 'function'
+      ? opts.fetchImpl
+      : (opts.preferChromiumNet ? getChromiumFetch() : null) || globalThis.fetch || fetch;
   let res;
-  try {
-    res = await fetchFn(url, fetch_opts);
-  } catch (err) {
-    if (options.signal?.aborted || err?.name === 'AbortError') {
-      return { ok: false, aborted: true, error: 'Aborted' };
-    }
-    return { ok: false, error: err.message || 'Lỗi mạng khi tải trang.' };
-  }
-
-  if (!res.ok) {
-    return { ok: false, error: `HTTP ${res.status}` };
-  }
   let html;
   try {
-    html = await res.text();
-  } catch (err) {
-    if (options.signal?.aborted || err?.name === 'AbortError') {
-      return { ok: false, aborted: true, error: 'Aborted' };
+    try {
+      res = await fetchFn(url, fetch_opts);
+    } catch (err) {
+      if (opts.signal?.aborted || err?.name === 'AbortError') {
+        return { ok: false, aborted: true, error: 'Aborted' };
+      }
+      return { ok: false, error: err.message || 'Lỗi mạng khi tải trang.' };
     }
-    return { ok: false, error: 'Không thể đọc nội dung phản hồi.' };
+
+    if (!res.ok) {
+      return { ok: false, error: `HTTP ${res.status}` };
+    }
+
+    const declaredLength = Number(res.headers?.get?.('content-length') || 0);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_HTML_BYTES) {
+      return { ok: false, error: 'Phản hồi vượt quá dung lượng cho phép.' };
+    }
+
+    try {
+      html = await res.text();
+    } catch (err) {
+      if (opts.signal?.aborted || err?.name === 'AbortError') {
+        return { ok: false, aborted: true, error: 'Aborted' };
+      }
+      return { ok: false, error: 'Không thể đọc nội dung phản hồi.' };
+    }
+    if (typeof html === 'string' && Buffer.byteLength(html, 'utf8') > MAX_HTML_BYTES) {
+      return { ok: false, error: 'Phản hồi vượt quá dung lượng cho phép.' };
+    }
+  } finally {
+    cleanupTimer();
   }
   const result = { ok: true, html, finalUrl: res.url || url };
-  if (options.includeSetCookie) {
+  if (opts.includeSetCookie) {
     let setCookies = [];
     if (typeof res.headers.getSetCookie === 'function') {
       setCookies = res.headers.getSetCookie() || [];
@@ -233,9 +291,12 @@ async function fetchHtml(url, options = {}) {
 }
 
 function parseMangaPage(html, pageUrl, selectors) {
+  if (!html || typeof html !== 'string' || !selectors || typeof selectors !== 'object') {
+    return { title: '', coverUrl: '', chapters: [] };
+  }
   const $ = cheerio.load(html);
   const title =
-    $(selectors.title).first().text().trim() || $('title').first().text().trim() || '';
+    (selectors.title && $(selectors.title).first().text().trim()) || $('title').first().text().trim() || '';
   let coverUrl = '';
   if (selectors.cover) {
     const $img = $(selectors.cover).first();
@@ -246,17 +307,19 @@ function parseMangaPage(html, pageUrl, selectors) {
   }
   const chapters = [];
   const seenUrls = new Set();
-  $(selectors.chapterLinks).each((_, el) => {
-    const $a = $(el);
-    let href = ($a.attr('href') || '').trim();
-    const text = $a.text().trim();
-    if (!href) return;
-    if (isNavShortcutChapter($a) || isNavShortcutChapter(text)) return;
-    href = resolveUrl(pageUrl, href);
-    if (seenUrls.has(href)) return;
-    seenUrls.add(href);
-    chapters.push({ url: href, title: text || href });
-  });
+  if (selectors.chapterLinks) {
+    $(selectors.chapterLinks).each((_, el) => {
+      const $a = $(el);
+      let href = ($a.attr('href') || '').trim();
+      const text = $a.text().trim();
+      if (!href) return;
+      if (isNavShortcutChapter($a) || isNavShortcutChapter(text)) return;
+      href = resolveUrl(pageUrl, href);
+      if (seenUrls.has(href)) return;
+      seenUrls.add(href);
+      chapters.push({ url: href, title: text || href });
+    });
+  }
   return { title, coverUrl, chapters };
 }
 

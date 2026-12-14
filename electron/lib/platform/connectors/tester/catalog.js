@@ -1,5 +1,12 @@
 const SKIP_DOWNLOAD_IDS = new Set(['dtvebook']);
-const FIRST_CHAPTER_IDS = new Set(['comicdays', 'manhwatv']);
+const FIRST_CHAPTER_IDS = new Set([
+  'comicdays',
+  'manhwatv',
+  'hivetoons',
+  'vortexscans',
+  'tonarinoyj',
+  'shonenjumpplus',
+]);
 
 const TEST_URLS = {
   antbyw: '/plugin.php?id=jameson_manhua&c=index&a=bofang&kuid=170651',
@@ -62,6 +69,16 @@ const TEST_URLS = {
   tcbscanmanga: '/manga/futago-matomete-kanojo-ni-shinai-',
   kingdomhoiquan: '/',
   hoaphunglieunguyen: '/',
+  monfanvn: '/p/oc-truyen-dorapocket.html?book=16_shin-nobita-kaitakushi-gaiden',
+  weebcentral: '/series/01J76XYCN9NWP5G6NT3RJZE198/Birdy-The-Mighty-Evolution',
+  mangakatana: '/manga/the-return-of-the-crazy-demon.25882',
+  mgeko: '/manga/0tqq-a-space-marine-gets-a-status-window/',
+  hivetoons: '/series/crocodile',
+  vortexscans: '/series/absolute-domination',
+  demonicscans: '/manga/Damn-Reincarnation',
+  dynastyscans: '/series/the_curious_cat_town',
+  tonarinoyj: '/episode/12207421984531210849',
+  shonenjumpplus: '/episode/9253191257538010369',
 };
 
 function buildCatalog() {

@@ -65,6 +65,16 @@ const ICON_MAP = {
   tcbscanmanga: 'tcbscanmanga.png',
   kingdomhoiquan: 'kingdomhoiquan.png',
   hoaphunglieunguyen: 'hoaphunglieunguyen.png',
+  monfanvn: 'monfanvn.png',
+  weebcentral: 'weebcentral.png',
+  mangakatana: 'mangakatana.png',
+  mgeko: 'mgeko.png',
+  hivetoons: 'hivetoons.png',
+  vortexscans: 'vortexscans.png',
+  demonicscans: 'demonicscans.png',
+  dynastyscans: 'dynastyscans.png',
+  tonarinoyj: 'tonarinoyj.png',
+  shonenjumpplus: 'shonenjumpplus.png',
 };
 
 /**

@@ -66,6 +66,16 @@ const sangchanhteam = require('./sangchanhteam');
 const tcbscanmanga = require('./tcbscanmanga');
 const kingdomhoiquan = require('./kingdomhoiquan');
 const hoaphunglieunguyen = require('./hoaphunglieunguyen');
+const monfanvn = require('./monfanvn');
+const weebcentral = require('./weebcentral');
+const mangakatana = require('./mangakatana');
+const mgeko = require('./mgeko');
+const hivetoons = require('./hivetoons');
+const vortexscans = require('./vortexscans');
+const demonicscans = require('./demonicscans');
+const dynastyscans = require('./dynastyscans');
+const tonarinoyj = require('./tonarinoyj');
+const shonenjumpplus = require('./shonenjumpplus');
 
 // JS Plugin Manager
 const JsPluginManager = require('../../plugins/JsPluginManager');
@@ -137,6 +147,16 @@ const REGISTRY = {
   [tcbscanmanga.id]: tcbscanmanga,
   [kingdomhoiquan.id]: kingdomhoiquan,
   [hoaphunglieunguyen.id]: hoaphunglieunguyen,
+  [monfanvn.id]: monfanvn,
+  [weebcentral.id]: weebcentral,
+  [mangakatana.id]: mangakatana,
+  [mgeko.id]: mgeko,
+  [hivetoons.id]: hivetoons,
+  [vortexscans.id]: vortexscans,
+  [demonicscans.id]: demonicscans,
+  [dynastyscans.id]: dynastyscans,
+  [tonarinoyj.id]: tonarinoyj,
+  [shonenjumpplus.id]: shonenjumpplus,
 };
 
 function get(siteId) {
@@ -276,6 +296,13 @@ const LATEST_UPDATES_SEARCH_SITE_IDS = new Set([
   'goctruyentranh',
   'truyentuoitho',
   'nettruyengg',
+  'monfanvn',
+  'weebcentral',
+  'mangakatana',
+  'mgeko',
+  'hivetoons',
+  'vortexscans',
+  'dynastyscans',
 ]);
 
 function connectorSupportsLatestUpdatesSearch(connector) {
