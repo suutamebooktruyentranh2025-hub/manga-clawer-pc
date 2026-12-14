@@ -310,6 +310,97 @@ ${description
   return { ok: true, path: outputPath, chapterCount: chapters.length };
 }
 
+// ── EPUB → AZW3 (chép thẳng vào Kindle qua USB) bằng Calibre ebook-convert ──────
+
+const AZW3_TIMEOUT_MS = 15 * 60 * 1000;
+
+function findEbookConvert() {
+  try {
+    const { detectKindleCompiler } = require('../tools/kindleGenManager');
+    const found = detectKindleCompiler();
+    if (found && found.available && found.type === 'calibre' && found.path) return found.path;
+  } catch {
+    /* fall through to well-known paths */
+  }
+  const candidates =
+    process.platform === 'win32'
+      ? ['C:\\Program Files\\Calibre2\\ebook-convert.exe', 'C:\\Program Files (x86)\\Calibre2\\ebook-convert.exe']
+      : process.platform === 'darwin'
+        ? ['/Applications/calibre.app/Contents/MacOS/ebook-convert']
+        : ['/opt/calibre/ebook-convert', '/usr/bin/ebook-convert', '/usr/local/bin/ebook-convert'];
+  return candidates.find((p) => {
+    try {
+      fs.accessSync(p, fs.constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }) || null;
+}
+
+/**
+ * Chuyển EPUB sang AZW3 cạnh file EPUB. Trả { ok:false, missing:true } nếu máy chưa có Calibre.
+ * @returns {Promise<{ ok:boolean, path?:string, missing?:boolean, error?:string }>}
+ */
+function convertEpubToAzw3(epubPath, { timeoutMs = AZW3_TIMEOUT_MS } = {}) {
+  const converter = findEbookConvert();
+  if (!converter) {
+    return Promise.resolve({
+      ok: false,
+      missing: true,
+      error: 'Chưa cài Calibre (ebook-convert) nên không tạo được AZW3. Ubuntu: sudo apt install calibre',
+    });
+  }
+  const outPath = epubPath.replace(/\.epub$/i, '') + '.azw3';
+  // Calibre nhận định dạng theo đuôi file → file tạm vẫn phải kết thúc bằng .azw3
+  const tmpPath = `${outPath.replace(/\.azw3$/i, '')}.part-${process.pid}-${Date.now()}.azw3`;
+  // Không truyền biến môi trường của Electron/AppImage sang Python của Calibre.
+  const env = { ...process.env };
+  for (const key of ['LD_LIBRARY_PATH', 'LD_PRELOAD', 'PYTHONHOME', 'PYTHONPATH', 'ELECTRON_RUN_AS_NODE', 'APPDIR', 'APPIMAGE']) {
+    delete env[key];
+  }
+  const { spawn } = require('child_process');
+  return new Promise((resolve) => {
+    let stderr = '';
+    let settled = false;
+    const child = spawn(converter, [epubPath, tmpPath], { env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!result.ok) {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          /* ignore */
+        }
+      }
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      finish({ ok: false, error: 'Calibre chuyển đổi quá lâu, đã dừng.' });
+    }, timeoutMs);
+    timer.unref?.();
+    child.stderr.on('data', (d) => {
+      stderr = (stderr + d.toString()).slice(-2000);
+    });
+    child.on('error', (err) => finish({ ok: false, error: err.message }));
+    child.on('close', (code) => {
+      if (code !== 0) {
+        finish({ ok: false, error: `ebook-convert lỗi (mã ${code}): ${stderr.trim().split('\n').pop() || ''}` });
+        return;
+      }
+      try {
+        fs.renameSync(tmpPath, outPath);
+        finish({ ok: true, path: outPath });
+      } catch (err) {
+        finish({ ok: false, error: err.message });
+      }
+    });
+  });
+}
+
 // ── Tự đóng gói sau khi tải (debounce theo thư mục truyện) ─────────────────────
 
 const PACK_DELAY_MS = 10_000;
@@ -357,8 +448,15 @@ async function runJob(mangaDir) {
       }
     }
     const res = await buildNovelEpub({ ...base, ...meta, mangaDir });
-    if (res.ok) log(`📚 Đã đóng gói EPUB (${res.chapterCount} chương): ${res.path}`, 'success');
-    else log(`Không đóng gói được EPUB: ${res.error}`, 'warn');
+    if (res.ok) {
+      log(`📚 Đã đóng gói EPUB (${res.chapterCount} chương): ${res.path}`, 'success');
+      if (job.rerun) return; // còn chương mới đang tải → để lần sau chuyển AZW3 một lần
+      const azw3 = await convertEpubToAzw3(res.path);
+      if (azw3.ok) log(`📚 Đã tạo AZW3 cho Kindle (chép qua USB): ${azw3.path}`, 'success');
+      else log(`Không tạo được AZW3: ${azw3.error}`, 'warn');
+    } else {
+      log(`Không đóng gói được EPUB: ${res.error}`, 'warn');
+    }
   } catch (err) {
     log(`Lỗi đóng gói EPUB: ${err?.message || err}`, 'error');
   } finally {
@@ -374,6 +472,8 @@ module.exports = {
   chapterSortKey,
   collectNovelChapters,
   buildNovelEpub,
+  findEbookConvert,
+  convertEpubToAzw3,
   schedulePackNovel,
   PACK_DELAY_MS,
 };
