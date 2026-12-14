@@ -14,6 +14,8 @@ module.exports = {
   imageReferer: service.DOMAIN,
   requiresCookie: true,
   supportsApiFetch: false,
+  supportsLatestUpdates: true,
+  supportsLatestUpdatesSearch: true,
   contentType: 'novel',
 
   testConnection() {
@@ -22,6 +24,10 @@ module.exports = {
 
   load(url, options) {
     return service.load(url, options);
+  },
+
+  fetchLatestUpdates(options) {
+    return service.fetchLatestUpdates(options || {});
   },
 
   downloadChapter(payload) {

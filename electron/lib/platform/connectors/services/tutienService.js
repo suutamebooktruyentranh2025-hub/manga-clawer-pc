@@ -349,6 +349,51 @@ async function downloadChapter(payload, connectorLabel) {
   return { ok: true, successCount: 1, totalPages: 1 };
 }
 
+const LISTING_PAGE_SIZE = 24;
+const LISTING_MAX_PAGES = 20;
+
+function storyToListingItem(story, latestChapter) {
+  if (!story || !story.slug) return null;
+  const chapterNumber = latestChapter?.number ?? story.last_chapter ?? story.total_chapters;
+  const latestChapterLabel = latestChapter?.title || (chapterNumber ? `Chương ${chapterNumber}` : '');
+  return {
+    title: String(story.title || story.slug).trim(),
+    mangaUrl: new URL(`/truyen/${story.slug}`, DOMAIN).href,
+    coverUrl: story.cover_image || '',
+    latestChapterLabel,
+  };
+}
+
+/**
+ * Tab Khám phá: không có từ khoá → truyện mới cập nhật (/story/chapters/recent/);
+ * có từ khoá → tìm kiếm (/story/user/search/). Cả hai không cần đăng nhập.
+ */
+async function fetchLatestUpdates(options = {}) {
+  const query = String(options.latestUpdatesSearch ?? options.searchQuery ?? '').trim();
+  const page = Math.max(1, Math.floor(Number(options.page) || 1));
+  const params = new URLSearchParams({ page: String(page), page_size: String(LISTING_PAGE_SIZE) });
+  if (query) params.set('q', query);
+  const apiPath = query ? `/story/user/search/?${params}` : `/story/chapters/recent/?${params}`;
+  const res = await apiGet(apiPath, { auth: { cookie: '', token: '', csrf: '' } });
+  if (!res.ok || !Array.isArray(res.data?.results)) {
+    if (res.status === 404 && page > 1) {
+      return { ok: true, siteId: SITE_ID, page, totalPages: page - 1, items: [] };
+    }
+    return { ok: false, error: res.error || 'Không tải được danh sách Tu Tiên.' };
+  }
+  const seen = new Set();
+  const items = [];
+  for (const row of res.data.results) {
+    const item = query ? storyToListingItem(row) : storyToListingItem(row?.story, row);
+    if (!item || seen.has(item.mangaUrl)) continue;
+    seen.add(item.mangaUrl);
+    items.push(item);
+  }
+  const count = Number(res.data.count) || items.length;
+  const totalPages = Math.max(1, Math.min(LISTING_MAX_PAGES, Math.ceil(count / LISTING_PAGE_SIZE)));
+  return { ok: true, siteId: SITE_ID, page, totalPages, items };
+}
+
 /** Kiểm tra cho tab Connectors: API mục lục + (nếu có cookie) đọc thử chương 1. */
 async function testConnection() {
   const loaded = await load(new URL('/truyen/lua-chon-ban-thuong-ta-muon-het', DOMAIN).href);
@@ -369,6 +414,7 @@ module.exports = {
   safeFileBase,
   load,
   fetchChapterText,
+  fetchLatestUpdates,
   downloadChapter,
   testConnection,
 };
