@@ -57,6 +57,7 @@ const ICON_MAP = {
   batcave: 'batcave.png',
   fanfox: 'fanfox.png',
   truyengg: 'truyengg.png',
+  tutien: 'tutien.png',
   baotangtruyen: 'baotangtruyen.png',
   nhattruyen: 'nhattruyen.png',
   asurascans: 'asurascans.png',
