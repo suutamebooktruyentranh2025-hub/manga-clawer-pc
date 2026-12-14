@@ -329,7 +329,10 @@ async function downloadChapter(payload, connectorLabel) {
   }
 
   const heading = fetched.title || chapterTitle;
-  const body = `${heading}\n\n${fetched.text}\n`;
+  // Nội dung API thường đã mở đầu bằng tiêu đề chương → không lặp lại.
+  const normalize = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const firstLine = fetched.text.split('\n', 1)[0];
+  const body = normalize(firstLine) === normalize(heading) ? `${fetched.text}\n` : `${heading}\n\n${fetched.text}\n`;
   try {
     writeTextAtomic(filePath, body);
   } catch (err) {
