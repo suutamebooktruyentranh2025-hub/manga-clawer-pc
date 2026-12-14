@@ -21,6 +21,7 @@ const { formatChapterTitle } = require('../../../shared/mangaUtils');
 const { resolveMangaDir, resolveChapterDir } = require('../../../download/connector/connectorPathUtils');
 const { downloadCoverIfNeeded } = require('../../../download/connector/connectorDownloadUtils');
 const { getDefaultChromeUserAgent } = require('../../../shared/platformPaths');
+const { schedulePackNovel } = require('../../../export/novel/novelPackager');
 
 const SITE_ID = 'tutien';
 const LABEL = 'Tu Tiên (truyện chữ)';
@@ -258,6 +259,26 @@ async function fetchChapterText(chapterUrl, options = {}) {
   return { ok: true, title: String(data.title || '').trim(), text };
 }
 
+/** Hẹn đóng gói <Truyện>/<Tên>.epub sau khi tải (gộp nhiều chương liên tiếp thành 1 lần). */
+function queueEpubPack(mangaDir, mangaTitle, mangaUrl, onLog) {
+  const info = parseTutienUrl(mangaUrl);
+  schedulePackNovel({
+    mangaDir,
+    title: mangaTitle,
+    sourceUrl: mangaUrl || '',
+    onLog,
+    resolveMeta: async () => {
+      if (!info) return {};
+      const res = await apiGet(`/story/${info.slug}/`, { auth: { cookie: '', token: '', csrf: '' } });
+      if (!res.ok || !res.data) return {};
+      return {
+        author: res.data.author?.name || '',
+        description: contentToPlainText(res.data.description || ''),
+      };
+    },
+  });
+}
+
 async function downloadChapter(payload, connectorLabel) {
   const {
     mangaTitle,
@@ -311,6 +332,7 @@ async function downloadChapter(payload, connectorLabel) {
   const existing = db.record.chapters?.[dbChapterTitle];
   if (existing && existing.status === 'completed' && fs.existsSync(filePath) && fs.statSync(filePath).size > 0) {
     log('Chương đã tải, bỏ qua.', 'info');
+    queueEpubPack(mangaDir, mangaTitle, mangaUrl, onLog);
     return { ok: true, skipped: true };
   }
 
@@ -346,6 +368,7 @@ async function downloadChapter(payload, connectorLabel) {
 
   log(`Đã lưu ${fileName} (${fetched.text.length.toLocaleString('vi-VN')} ký tự)`, 'success');
   report({ mangaTitle, chapterTitle, chapterUrl, current: 1, total: 1 });
+  queueEpubPack(mangaDir, mangaTitle, mangaUrl, onLog);
   return { ok: true, successCount: 1, totalPages: 1 };
 }
 
